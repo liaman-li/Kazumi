@@ -1,0 +1,34 @@
+name: Verify Kazumi PR 2950
+on:
+  push:
+    branches: [ci/verify-kazumi-2950-a05c555]
+permissions:
+  contents: read
+jobs:
+  flutter:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a05c5553704beef3544aadbd15baccb82d1f5652
+      - uses: subosito/flutter-action@v2.16.0
+        with:
+          channel: stable
+          flutter-version: 3.50.2
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos --fatal-warnings
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build g++
+      - run: flutter test
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a05c5553704beef3544aadbd15baccb82d1f5652
+      - run: python windows/test_update_portable.py -v
+      - uses: subosito/flutter-action@v2.16.0
+        with:
+          channel: stable
+          flutter-version: 3.50.2
+      - run: flutter pub get
+      - run: flutter build windows
