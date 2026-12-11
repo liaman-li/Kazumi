@@ -73,10 +73,12 @@ public static class KazumiUpdateFiles {
     }
 }
 "@
-    if ($env:KAZUMI_UPDATE_PID) {
-        $parent = [Diagnostics.Process]::GetProcessById([int]$env:KAZUMI_UPDATE_PID)
-        [void]$parent.Handle
-    }
+    $parent = [Diagnostics.Process]::GetProcessById([int]$env:KAZUMI_UPDATE_PID)
+    [void]$parent.Handle
+    $session = $env:KAZUMI_UPDATE_SESSION
+    Assert-RegularPath $session
+    if ([IO.Directory]::GetFileSystemEntries($session).Length -ne 0) { throw '更新会话无效。' }
+    $marker = [IO.Path]::Combine($session, 'apply')
     Assert-RegularPath $root
     Assert-RegularPath $env:KAZUMI_UPDATE_EXE
     if ([IO.Path]::GetFileName($env:KAZUMI_UPDATE_EXE) -ine 'kazumi.exe') {
@@ -127,10 +129,12 @@ public static class KazumiUpdateFiles {
         if (!$files.ContainsKey($required)) { throw ('ZIP 缺少必需文件：' + $required) }
     }
 
+    if ($parent.HasExited) { throw 'Kazumi 已退出，更新取消。' }
     $reply.WriteLine('READY')
-    if ([Console]::ReadLine() -cne 'APPLY') { throw '已取消更新。' }
-    $confirmed = $true
-    if ($parent -and !$parent.WaitForExit(60000)) { throw '等待 Kazumi 退出超时。' }
+    $exited = $parent.WaitForExit(60000)
+    $confirmed = [IO.File]::Exists($marker)
+    if (!$confirmed) { throw '已取消更新。' }
+    if (!$exited) { throw '等待 Kazumi 退出超时。' }
     foreach ($name in $files.Keys) {
         [KazumiUpdateFiles]::Replace($files[$name], [IO.Path]::Combine($root, $name), $tx)
     }
@@ -146,6 +150,9 @@ public static class KazumiUpdateFiles {
         try { [IO.File]::Delete($env:KAZUMI_UPDATE_ZIP) } catch [IO.IOException] { } catch [UnauthorizedAccessException] { }
     }
     if ($lock) { $lock.Dispose() }
+    if ($marker) {
+        try { [IO.File]::Delete($marker); [IO.Directory]::Delete($session) } catch [IO.IOException] { } catch [UnauthorizedAccessException] { }
+    }
 }
 
 if ($confirmed -and $env:KAZUMI_UPDATE_NOTIFY -eq '1') {
