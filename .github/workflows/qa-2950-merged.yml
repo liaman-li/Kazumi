@@ -1,0 +1,86 @@
+name: Kazumi merged Windows acceptance
+on:
+  push:
+    branches:
+      - qa/2950-merged-acceptance
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '2.4.8'
+            build: '20408'
+          - version: '2.4.9'
+            build: '20409'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - run: git config --system core.longpaths true
+      - name: Set up pinned Flutter SDK
+        shell: pwsh
+        run: |
+          $sdk = Join-Path $env:RUNNER_TEMP 'flutter'
+          git clone --depth 1 --branch 3.50.2 https://github.com/flutter/flutter.git $sdk
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((git -C $sdk rev-parse HEAD) -ne '7ba05ddf9b7af365a5d690bd7c42718d74a17a75') { throw 'Unexpected SDK revision' }
+          "$sdk\bin" >> $env:GITHUB_PATH
+          & "$sdk\bin\flutter.bat" --version
+      - name: Configure isolated acceptance identity and release feed
+        shell: pwsh
+        run: |
+          $merged = '4f30294674c3d8c08d41eb61d35242ce0c458692'
+          if ((git rev-parse HEAD~1) -ne $merged) { throw 'Unexpected base revision' }
+          if ((git diff --name-only $merged HEAD) -ne '.github/workflows/qa-2950-merged.yml') { throw 'Unexpected tracked source changes' }
+          $rc = 'windows/runner/Runner.rc'
+          $r = [IO.File]::ReadAllText($rc)
+          if (!$r.Contains('VALUE "CompanyName", "com.example"')) { throw 'Unexpected runner metadata' }
+          [IO.File]::WriteAllText($rc, $r.Replace('VALUE "CompanyName", "com.example"', 'VALUE "CompanyName", "KazumiMerged2950QA"'))
+          $path = 'lib/request/config/api_endpoints.dart'
+          $source = [IO.File]::ReadAllText($path)
+          $original = "'`$bangumiMirrorDomain/kazumi/v1/app/latest'"
+          if (!$source.Contains($original)) { throw 'Unexpected release metadata path' }
+          [IO.File]::WriteAllText($path, $source.Replace($original, "'http://127.0.0.1:43851/latest'"))
+          $manifest = 'pubspec.yaml'
+          $yaml = [IO.File]::ReadAllText($manifest)
+          if ($yaml -notmatch '(?m)^version:\s+\S+') { throw 'Missing release version' }
+          [IO.File]::WriteAllText($manifest, ($yaml -replace '(?m)^version:\s+\S+', 'version: ${{ matrix.version }}+${{ matrix.build }}'))
+          git diff --exit-code $merged -- windows/updater windows/CMakeLists.txt lib/services/platform lib/services/update lib/bean/dialog/update_available_dialog.dart
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git diff --ignore-space-at-eol --stat $merged
+      - run: flutter pub get
+      - run: flutter build windows --release --build-name=${{ matrix.version }} --build-number=${{ matrix.build }}
+      - name: Bundle Windows output and record artifact hashes
+        shell: pwsh
+        run: |
+          $dist = 'build/windows/x64/runner/Release'
+          $app = Get-Item -LiteralPath "$dist/kazumi.exe"
+          $updater = Get-Item -LiteralPath "$dist/kazumi_update.exe"
+          if ($app.VersionInfo.ProductVersion -ne '${{ matrix.version }}+${{ matrix.build }}' -or $app.VersionInfo.CompanyName -ne 'KazumiMerged2950QA') { throw 'Unexpected app metadata' }
+          if ($updater.VersionInfo.ProductVersion -ne '${{ matrix.version }}+${{ matrix.build }}') { throw 'Unexpected updater metadata' }
+          $zip = 'Kazumi_windows_${{ matrix.version }}.zip'
+          Compress-Archive "$dist/*" $zip
+          $files = Get-FileHash $zip, $app.FullName, $updater.FullName, "$dist/data/app.so"
+          $files | Format-List
+          $hashes = [ordered]@{}
+          foreach ($file in $files) { $hashes[(Split-Path -Leaf $file.Path)] = $file.Hash }
+          [ordered]@{
+            merge = git rev-parse HEAD~1
+            build = git rev-parse HEAD
+            version = $app.VersionInfo.ProductVersion
+            company = $app.VersionInfo.CompanyName
+            release_feed = 'http://127.0.0.1:43851/latest'
+            sha256 = $hashes
+          } | ConvertTo-Json | Set-Content -LiteralPath 'provenance.json'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kazumi_merged_windows_${{ matrix.version }}
+          path: |
+            Kazumi_windows_${{ matrix.version }}.zip
+            provenance.json
+          retention-days: 2
