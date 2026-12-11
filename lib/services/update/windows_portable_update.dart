@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,14 +7,12 @@ import 'package:path/path.dart' as p;
 /// The helper stages and verifies the ZIP before asking the app to quit.
 Future<void> prepareWindowsPortableUpdate(String zip, String sha256) async {
   final exe = Platform.resolvedExecutable;
-  final script = await File(
-    p.join(p.dirname(exe), 'data', 'update_portable.ps1'),
-  ).readAsString();
+  final script = p.join(p.dirname(exe), 'data', 'update_portable.ps1');
   final shell = p.join(Platform.environment['SystemRoot']!, 'System32',
       'WindowsPowerShell', 'v1.0', 'powershell.exe');
   final helper = await Process.start(
     shell,
-    ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script],
+    ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-File', script],
     workingDirectory: Directory.systemTemp.path,
     environment: {
       'KAZUMI_UPDATE_EXE': exe,
@@ -24,15 +23,22 @@ Future<void> prepareWindowsPortableUpdate(String zip, String sha256) async {
     },
     mode: ProcessStartMode.detachedWithStdio,
   );
+  // PowerShell startup errors can use the system encoding. The handshake uses
+  // UTF-8 over redirected stdout and never depends on an attached console.
   final errors = helper.stderr.transform(systemEncoding.decoder).join();
-  try {
+  Future<void> waitUntilReady() async {
     final status = await helper.stdout
         .transform(utf8.decoder)
         .transform(const LineSplitter())
         .firstWhere((line) => line.isNotEmpty, orElse: () => '');
     if (status != 'READY') {
-      throw StateError(status.isEmpty ? await errors : status);
+      throw ProcessException(
+          shell, [script], status.isEmpty ? await errors : status);
     }
+  }
+
+  try {
+    await waitUntilReady().timeout(const Duration(minutes: 2));
     helper.stdin.writeln('APPLY');
     await helper.stdin.flush();
   } finally {

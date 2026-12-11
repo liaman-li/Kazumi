@@ -1,0 +1,63 @@
+name: Kazumi 2950 Windows acceptance
+on:
+  push:
+    branches:
+      - 'qa/2950-windows-acceptance'
+permissions:
+  contents: read
+jobs:
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '2.4.8'
+            build: '20408'
+          - version: '2.4.9'
+            build: '20409'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: git config --system core.longpaths true
+      - uses: subosito/flutter-action@v2.16.0
+        with:
+          channel: stable
+          flutter-version: 3.50.2
+      - name: Configure isolated acceptance identity and release feed
+        shell: pwsh
+        run: |
+          $rc = 'windows/runner/Runner.rc'
+          $r = [IO.File]::ReadAllText($rc)
+          if (!$r.Contains('VALUE "CompanyName", "com.example"')) { throw 'Unexpected runner metadata' }
+          [IO.File]::WriteAllText($rc, $r.Replace('VALUE "CompanyName", "com.example"', 'VALUE "CompanyName", "KazumiReview2950"'))
+          $path = 'lib/request/config/api_endpoints.dart'
+          $source = [IO.File]::ReadAllText($path)
+          $original = "'`$bangumiMirrorDomain/kazumi/v1/app/latest'".Replace('\u0024', [string][char]36)
+          if (!$source.Contains($original)) { throw 'Unexpected release metadata path' }
+          [IO.File]::WriteAllText($path, $source.Replace($original, "'http://127.0.0.1:36197/latest'"))
+          $manifest = 'pubspec.yaml'
+          $yaml = [IO.File]::ReadAllText($manifest)
+          if ($yaml -notmatch '(?m)^version:\s+\S+') { throw 'Missing release version' }
+          [IO.File]::WriteAllText($manifest, ($yaml -replace '(?m)^version:\s+\S+', 'version: ${{ matrix.version }}+${{ matrix.build }}'))
+          git diff --stat
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos --fatal-warnings
+      - if: matrix.build == '20408'
+        run: flutter test
+      - run: flutter build windows --release --build-name=${{ matrix.version }} --build-number=${{ matrix.build }}
+      - name: Bundle exactly the built Windows program
+        shell: pwsh
+        run: |
+          $dist = 'build/windows/x64/runner/Release'
+          $meta = (Get-Item "$dist/kazumi.exe").VersionInfo
+          if ($meta.ProductVersion -ne '${{ matrix.version }}+${{ matrix.build }}' -or $meta.CompanyName -ne 'KazumiReview2950') { throw 'Unexpected identity or build' }
+          if (!(Test-Path -LiteralPath "$dist/data/update_portable.ps1")) { throw 'Update script missing from build' }
+          $hash = (Get-FileHash "$dist/data/update_portable.ps1").Hash
+          if ($hash -ne (Get-FileHash 'windows/update_portable.ps1').Hash) { throw 'Unexpected update script in release' }
+          Compress-Archive "$dist/*" Kazumi_windows_${{ matrix.version }}.zip
+          Get-FileHash Kazumi_windows_${{ matrix.version }}.zip,"$dist/kazumi.exe","$dist/data/app.so","$dist/data/update_portable.ps1" | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kazumi_windows_${{ matrix.version }}
+          path: Kazumi_windows_${{ matrix.version }}.zip
+          retention-days: 2
